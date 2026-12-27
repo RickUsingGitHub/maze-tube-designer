@@ -36,7 +36,8 @@ class TubeParams:
     rows: int = 0                 # maze rows along the tube axis (0 = auto from maze_length)
     maze_length: float = 100.0    # longest maze section allowed when rows = auto (mm)
     columns: int = 0              # total columns around (0 = automatic)
-    nubs: int = 3                 # number of nubs (maze repeats per nub)
+    nubs: int = 3                 # number of nubs (maze repeats per nub unless coupled_nubs)
+    coupled_nubs: bool = False    # non-repeating full-360° maze with unevenly spaced nubs
     path_width: float = 4.0       # groove width (mm)
     wall_width: float = 2.0       # ridge width between grooves (mm)
     algorithm: str = "backtracker"

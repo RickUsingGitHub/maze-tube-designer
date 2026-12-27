@@ -25,7 +25,8 @@ watertight STL files that are already oriented for printing.
 * Mazes on a wrapped cylinder grid, using recursive backtracker, Prim, Kruskal or Wilson. You can set
   the seed, add a sideways bias and add extra loops, and home and exit can be placed for the longest
   solution.
-* Use 1–6 nubs; the maze repeats once per nub, so all the nubs move together.
+* Use 1–6 nubs: repeat the maze once per nub, or turn on **Coupled nubs** for one non-repeating
+  full-360° maze with unevenly spaced nubs and decoy grooves.
 * A **twist lock** holds the cap shut: push it down, then turn it clockwise until it clicks.
   Locked, it cannot be pulled off.
 * **45° ceilings** let both parts print without supports.
@@ -92,7 +93,7 @@ diameter and the body and cap lengths yourself. The tube stays exactly as it was
 | Contents | size from contents on/off, diameter, length, fit slack |
 | Printer | printer height, bed width and depth, **clearance** (0.25–0.35 mm suits most FDM printers), spiral vase mode, line width |
 | Text | cap text, base text, letter height, lettering (raised / engraved / second colour), depth |
-| Maze | rows (or Auto = fill a **maze length**), columns (Auto fits the circumference), number of nubs (the maze repeats once per nub), path/wall width, algorithm, seed, sideways bias, extra loops, home notch, click shut |
+| Maze | rows (or Auto = fill a **maze length**), columns (Auto fits the circumference), number of nubs, **coupled nubs** (non-repeating full-360° maze with decoy grooves), path/wall width, algorithm, seed, sideways bias, extra loops, home notch, click shut |
 | Body | maze diameter, groove depth, core wall, **body length**, grip band, plain wall, bottom thickness |
 | Cap | wall, top thickness, **cap length**, pieces (automatic / two / three), joint length |
 | Print & finish | 45° ceilings (prints with no supports), edge chamfer, grip flutes, facet size |

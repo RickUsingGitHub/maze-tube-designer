@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .maze import Maze, generate
+from .maze import Maze, aperiodic_offsets, generate, generate_coupled
 from .params import TubeParams
 from .textmask import layout_text
 
@@ -95,6 +95,7 @@ class TubeDesign:
         self.wp = p.path_width
         self.ww = p.wall_width
         self.n = max(1, int(p.nubs))
+        self.coupled = bool(p.coupled_nubs) and self.n > 1
         self.M = max(1, int(p.rows))
         self.notch = p.notch_depth if p.notch_depth >= 0.3 else 0.0
         self.detent = 0.0             # click: how far its bump stands above the nub's clearance (mm)
@@ -120,20 +121,37 @@ class TubeDesign:
 
         # -------------------------------------------------------- columns
         circ = TWO_PI * self.r_maze
-        if p.columns > 0:
-            N = int(p.columns)
-            N -= N % self.n
-            N = max(N, self.n)
+        if self.coupled:
+            N = int(p.columns) if p.columns > 0 else int(circ // (self.wp + self.ww))
+            offsets = aperiodic_offsets(N, self.n)
+            if offsets is None:
+                self.errors.append(
+                    f"Too few maze columns for {self.n} coupled nubs (need at least "
+                    f"{2 * self.n + 1}, have {N}). Increase the diameter or reduce "
+                    f"path/wall width or the number of nubs.")
+                return
+            self.N = N
+            self.Ns = N
+            self.nub_offsets = offsets
+            self.min_nub_gap = min(
+                (offsets[(k + 1) % self.n] - offsets[k]) % N for k in range(self.n))
         else:
-            N = int(circ // (self.wp + self.ww))
-            N -= N % self.n
-        self.N = N
-        self.Ns = N // self.n if N else 0
-        if self.Ns < 2:
-            self.errors.append(
-                "Too few maze columns per nub. Increase the diameter or reduce "
-                "path/wall width or the number of nubs.")
-            return
+            if p.columns > 0:
+                N = int(p.columns)
+                N -= N % self.n
+                N = max(N, self.n)
+            else:
+                N = int(circ // (self.wp + self.ww))
+                N -= N % self.n
+            self.N = N
+            self.Ns = N // self.n if N else 0
+            if self.Ns < 2:
+                self.errors.append(
+                    "Too few maze columns per nub. Increase the diameter or reduce "
+                    "path/wall width or the number of nubs.")
+                return
+            self.nub_offsets = tuple(j * self.Ns for j in range(self.n))
+            self.min_nub_gap = self.Ns
         self.P_th = TWO_PI / N
         self.w_th = self.ww / self.r_maze
         self.path_arc_top = (self.P_th - self.w_th) * self.r_maze
@@ -174,8 +192,12 @@ class TubeDesign:
         # ----------------------------------------------------------- maze
         key = self.maze_key()
         if maze is not None and maze_key is not None and tuple(maze_key) == key \
-                and maze.rows == self.M and maze.cols == self.Ns:
+                and maze.rows == self.M and maze.cols == self.Ns \
+                and maze.is_coupled() == self.coupled:
             self.maze = maze
+        elif self.coupled:
+            self.maze = generate_coupled(self.M, self.N, self.nub_offsets, p.algorithm,
+                                         p.seed, p.horizontal_bias, p.loops, p.longest_path)
         else:
             self.maze = generate(self.M, self.Ns, p.algorithm, p.seed,
                                  p.horizontal_bias, p.loops, p.longest_path)
@@ -275,8 +297,11 @@ class TubeDesign:
     # ------------------------------------------------------------------ keys
     def maze_key(self):
         p = self.p
-        return (self.M, self.Ns, p.algorithm, int(p.seed), float(p.horizontal_bias),
+        base = (self.M, self.Ns, p.algorithm, int(p.seed), float(p.horizontal_bias),
                 float(p.loops), bool(p.longest_path))
+        if self.coupled:
+            return (*base, True, *self.nub_offsets)
+        return base
 
     # ------------------------------------------------------------ validation
     def _validate_basic(self):
@@ -424,7 +449,7 @@ class TubeDesign:
                               "turns into its lock, without a click.")
         bite = min(bite, max(most, 0.0))
 
-        longest = self.Ns - 1                               # the slot must end before the next home
+        longest = self.min_nub_gap - 1                      # the slot must end before the next home
         cols = 1
         if bite > 0:
             need = 2 * slope * (self.c + bite)
@@ -497,29 +522,40 @@ class TubeDesign:
         self.z_row0 = self.z_notch_floor + self.notch
         self.row_pitch = self.wp + self.ww
 
+        h_phys = mz.h_phys if mz.h_phys is not None else mz.h_open
+        v_phys = mz.v_phys if mz.v_phys is not None else mz.v_open
+        home_cols = {(mz.home + o) % N for o in self.nub_offsets}
+        exit_cols = {(mz.entry + o) % N for o in self.nub_offsets}
+        lock_cells: set[int] = set()
+        lock_walls: set[int] = set()
+        if self.lock_cols:
+            for o in self.nub_offsets:
+                h0 = (mz.home + o) % N
+                for k in range(self.lock_cols + 1):
+                    lock_cells.add((h0 + LOCK_TURN * k) % N)
+                if LOCK_TURN > 0:
+                    for k in range(1, self.lock_cols + 1):
+                        lock_walls.add((h0 + k) % N)
+                else:
+                    for k in range(self.lock_cols):
+                        lock_walls.add((h0 - k) % N)
+
         Bz, Bt = len(kinds), 2 * N
         op = np.zeros((Bz, Bt), dtype=bool)
         for bz, (kind, r) in enumerate(kinds):
             for bt in range(Bt):
                 col = bt // 2
-                sc = col % Ns
                 is_cell = bt % 2 == 1
                 if kind in ("notch", "lockwall"):
-                    op[bz, bt] = is_cell and sc == mz.home
+                    op[bz, bt] = is_cell and col in home_cols
                 elif kind == "lock":                    # home, then round to the pocket
-                    along = ((sc - mz.home) * LOCK_TURN) % Ns       # columns from home, towards it
-                    if is_cell:
-                        op[bz, bt] = along <= self.lock_cols
-                    elif LOCK_TURN > 0:                 # this wall column lies before cell `col`
-                        op[bz, bt] = 1 <= along <= self.lock_cols
-                    else:
-                        op[bz, bt] = along <= self.lock_cols - 1
+                    op[bz, bt] = col in (lock_cells if is_cell else lock_walls)
                 elif kind == "cell":
-                    op[bz, bt] = True if is_cell else bool(mz.h_open[r, (col - 1) % Ns])
+                    op[bz, bt] = True if is_cell else bool(h_phys[r, (col - 1) % Ns])
                 elif kind == "wall":
-                    op[bz, bt] = is_cell and bool(mz.v_open[r, sc])
+                    op[bz, bt] = is_cell and bool(v_phys[r, col % Ns])
                 elif kind == "top":
-                    op[bz, bt] = is_cell and sc == mz.entry
+                    op[bz, bt] = is_cell and col in exit_cols
         self.open = op
         ceil = np.zeros_like(op)
         ceil[:-1] = op[:-1] & ~op[1:]
@@ -556,7 +592,7 @@ class TubeDesign:
         self.zn1 = self.ww + self.wp - self.c       # nub top at the wall
         # closed = at rest in the lock pocket (or the home notch when there is no lock)
         self.nub_angles = np.array(
-            [self.cell_theta(mz.home + LOCK_TURN * self.lock_cols + j * Ns) for j in range(self.n)])
+            [self.cell_theta(mz.home + LOCK_TURN * self.lock_cols + o) for o in self.nub_offsets])
         if self.detent_h > 0:
             # the click: ONE bump, just on the home side of one nub's pocket - the pocket
             # nearest the front, so it is the one seen first on screen and on the print
@@ -1427,15 +1463,23 @@ class TubeDesign:
                        else f"{abs(band.depth):.1f} mm {'raised' if band.depth > 0 else 'engraved'}")
                 bits.append(f"{key}: {lay.describe()}, {lay.cap_height:.1f} mm letters, {how}")
             out["Text"] = "; ".join(bits)
+        grid_desc = (f"{self.N} columns × {self.M} rows (coupled, {self.n} nubs, full 360°)"
+                     if self.coupled
+                     else f"{self.N} columns × {self.M} rows ({self.Ns} per nub)")
         out.update({
-            "Maze grid": f"{self.N} columns × {self.M} rows ({self.Ns} per nub)",
+            "Maze grid": grid_desc,
             "Path width": f"{self.path_arc_top:.2f} mm (floor {self.path_arc_floor:.2f} mm)",
             "Nub size": f"{self.nub_arc:.2f} × {self.zn1 - self.zn0:.2f} mm, {self.r_cap_in - self.r_tip:.2f} deep",
             "Home notch": ("replaced by the twist lock's row" if self.lock_cols
                            else f"{self.notch:.1f} mm" if self.notch > 0 else "off"),
             "Home click": self._lock_text(),
             "Solution": f"{len(mz.moves)} moves, {mz.turns()} turns",
-            "Dead ends": f"{mz.dead_ends()} per sector",
+            "Dead ends": f"{mz.dead_ends()}" if self.coupled else f"{mz.dead_ends()} per sector",
+        })
+        if self.coupled:
+            phys_pct, route_decoys = mz.decoy_stats()
+            out["Coupled decoys"] = f"{phys_pct:.0f}% grooves open ({route_decoys} decoy walls on route)"
+        out.update({
             "Triangles": " / ".join(f"{pt.name} {len(pt.faces):,}" for pt in parts),
             vol_label: " / ".join(f"{k} {v:.1f} cm³" for k, v in vols.items()),
             "PLA estimate": pla,

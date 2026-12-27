@@ -137,10 +137,20 @@ class MazeMapWidget(QWidget):
 
         columns = range(col0, col0 + n_cols)
         lock = LOCK_TURN * getattr(d, "lock_cols", 0)  # closed = in the lock pocket, this far round
-        home_cols = [c for c in columns if (c - d.maze.home - lock) % Ns == 0]
-        exit_cols = [c for c in columns if (c - d.maze.entry) % Ns == 0]
+        offs = getattr(d, "nub_offsets", tuple(j * Ns for j in range(d.n)))
         route_home = d.maze.home + lock                # the highlighted route, not wrapped
         route_exit = d.maze.home + sum(dc for dc, _ in d.maze.moves)
+        home_cols = []
+        exit_cols = []
+        for c in columns:
+            for j, o in enumerate(offs):
+                if (c - (d.maze.home + lock + o)) % N == 0:
+                    home_cols.append((c, j))
+                    break
+            for j, o in enumerate(offs):
+                if (c - (d.maze.entry + o)) % N == 0:
+                    exit_cols.append((c, j))
+                    break
 
         # the click ridge: across one lock slot only
         if getattr(d, "detent_h", 0) > 0:
@@ -156,8 +166,14 @@ class MazeMapWidget(QWidget):
                 p.drawRect(QRectF(x0, y0, max(1.5, x1 - x0), y1 - y0))
                 turn += 1
 
-        # sector boundaries, and the one-turn mark when more than a turn is shown
-        if d.n > 1:
+        # sector boundaries (repeating mode), or the 360° wrap mark (coupled mode)
+        if getattr(d, "coupled", False):
+            if wide:
+                p.setPen(QPen(col["faint"], 1, Qt.DashLine))
+                for k in range(1, (n_cols - 1) // N + 1):
+                    x = X(k * N * pitch)
+                    p.drawLine(QPointF(x, Y(z_hi) - 6), QPointF(x, Y(z_lo) + 6))
+        elif d.n > 1:
             p.setPen(QPen(col["faint"], 1, Qt.DashLine))
             for j in range(1, (n_cols - 1) // Ns + 1):
                 x = X(j * Ns * pitch)
@@ -171,21 +187,30 @@ class MazeMapWidget(QWidget):
             p.save()
             p.setClipRect(QRectF(maze_rect.left(), maze_rect.top() - a * 1.2,
                                  maze_rect.width(), maze_rect.height() + a * 1.2))
-            sector = TWO_PI / d.n
             lo_th = min(th for th, _ in pts)
             hi_th = max(th for th, _ in pts)
-            # every nub follows the same route one sector along: faint copies, then the real one
-            copies = [m for m in range(-int(hi_th // sector) - 1, int((span - lo_th) // sector) + 2)
-                      if m != 0] + [0]
-            for m in copies:
-                pen = QPen(col["path"] if m == 0 else col["path2"], max(1.5, d.wp * s * 0.22))
+            # draw faint companion tracks (other nubs & full-turn wraps), then nub 0 on top
+            copy_shifts = []
+            for j, o in enumerate(offs):
+                base_sh = o * pitch
+                k_lo = int(math.floor((-hi_th - base_sh) / TWO_PI)) - 1
+                k_hi = int(math.ceil((span - lo_th - base_sh) / TWO_PI)) + 1
+                for k in range(k_lo, k_hi + 1):
+                    if j == 0 and k == 0:
+                        continue
+                    sh = base_sh + k * TWO_PI
+                    if hi_th + sh >= 0.0 and lo_th + sh <= span:
+                        copy_shifts.append((sh, False))
+            copy_shifts.append((0.0, True))
+            for sh, primary in copy_shifts:
+                pen = QPen(col["path"] if primary else col["path2"], max(1.5, d.wp * s * 0.22))
                 pen.setCapStyle(Qt.RoundCap)
                 pen.setJoinStyle(Qt.RoundJoin)
                 p.setPen(pen)
                 p.setBrush(Qt.NoBrush)
                 path = QPainterPath()
                 for i, (th, z) in enumerate(pts):
-                    point = QPointF(X(th + m * sector), Y(min(z, z_hi + 3.0)))
+                    point = QPointF(X(th + sh), Y(min(z, z_hi + 3.0)))
                     path.moveTo(point) if i == 0 else path.lineTo(point)
                 p.drawPath(path)
             p.restore()
@@ -193,23 +218,21 @@ class MazeMapWidget(QWidget):
         # home + exit markers
         hz = d.z_notch_floor + 0.5 * d.wp
         rad = max(3.0, min(d.wp * s * 0.28, fpx * 0.5))
-        for c in home_cols:
+        for c, nub in home_cols:
             x = XC(c)
             p.setPen(QPen(col["home"], 2))
             p.setBrush(col["home"])
             p.drawEllipse(QPointF(x, Y(hz)), rad, rad)
             p.setPen(col["home"])
-            nub = (c - route_home) // Ns % d.n       # 0 = the highlighted nub, seen again a turn on
             label = "HOME" if c == route_home else "(HOME)" if nub == 0 else f"home {nub + 1}"
             p.drawText(QRectF(x - tw / 2, Y(z_lo) + 2, tw, fh), Qt.AlignHCenter | Qt.AlignTop, label)
-        for c in exit_cols:
+        for c, nub in exit_cols:
             ex, ey = XC(c), Y(z_hi)                    # exit arrow above the rim
             p.setPen(Qt.NoPen)
             p.setBrush(col["exit"])
             p.drawPolygon(QPolygonF([QPointF(ex, ey - a * 2.2), QPointF(ex - a, ey - a * 0.6),
                                      QPointF(ex + a, ey - a * 0.6)]))
             p.setPen(col["exit"])
-            nub = (c - route_exit) // Ns % d.n
             label = "EXIT" if c == route_exit else "(EXIT)" if nub == 0 else f"exit {nub + 1}"
             p.drawText(QRectF(ex - tw / 2, ey - a * 2.2 - fh, tw, fh), Qt.AlignHCenter | Qt.AlignBottom,
                        label)
@@ -223,10 +246,12 @@ class MazeMapWidget(QWidget):
             zz = min(z, z_hi + 4)
             w = d.nub_arc * s
             h = (d.zn1 - d.zn0) * s
-            sector = TWO_PI / d.n
-            first = (th0 - col0 * pitch) % sector      # leftmost nub on the page
-            for m in range(int((span - first) // sector) + 1):
-                p.drawRoundedRect(QRectF(X(first + m * sector) - w / 2, Y(zz) - h / 2, w, h), 2, 2)
+            for o in offs:
+                first = (th0 + o * pitch - col0 * pitch) % TWO_PI
+                pos = first
+                while pos <= span + 1e-9:
+                    p.drawRoundedRect(QRectF(X(pos) - w / 2, Y(zz) - h / 2, w, h), 2, 2)
+                    pos += TWO_PI
 
         # axis ticks: how far round, measured from the left edge
         p.setPen(col["faint"])

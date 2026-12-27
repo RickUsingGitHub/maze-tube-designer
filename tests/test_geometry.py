@@ -215,6 +215,7 @@ def main():
     check_bed_and_exports()
     check_map_window()
     check_click()
+    check_coupled_nubs()
 
     # export smoke test
     tmp = tempfile.mkdtemp()
@@ -747,6 +748,127 @@ def check_click():
     assert old.detent_level == 1 and old.detent == 0.0
     assert TubeParams.from_dict({"detent": 0.0}).detent_level == 0
     print("twist lock: clockwise into a flat pocket, one small bump, floor-stopped, 1-4 nubs  OK")
+
+
+def check_coupled_nubs():
+    """Coupled non-repeating full-360° nubs: aperiodic offsets, decoys, unique lock/exit, exports."""
+    from mazetube.maze import _effective_from_phys, aperiodic_offsets, generate_coupled
+    from mazetube.params import load_design, save_design
+
+    # Exhaustive aperiodic_offsets check for n=2..6, N=2n+1..60
+    for n in range(2, 7):
+        assert aperiodic_offsets(2 * n, n) is None, f"expected None for N={2*n}, n={n}"
+        for cols in range(2 * n + 1, 61):
+            offs = aperiodic_offsets(cols, n)
+            assert offs is not None and len(offs) == n and offs[0] == 0
+            assert len(set(offs)) == n and list(offs) == sorted(offs)
+            gaps = [(offs[(k + 1) % n] - offs[k]) % cols for k in range(n)]
+            assert min(gaps) >= 2, (cols, n, offs, gaps)
+            s = set(offs)
+            assert all({(x + k) % cols for x in s} != s for k in range(1, cols)), (cols, n, offs)
+
+    # All 4 algorithms, loops, longest=False, rows=1, determinism, exact AND identity
+    offs = aperiodic_offsets(18, 3)
+    for algo in ALGORITHMS:
+        m = generate_coupled(10, 18, offs, algo, seed=2026)
+        assert m.is_coupled() and m.cols == 18 and m.nub_offsets == offs
+        he, ve = _effective_from_phys(m.h_phys, m.v_phys, offs)
+        assert np.array_equal(he, m.h_open) and np.array_equal(ve, m.v_open)
+        assert m.solution[0] == (0, m.home) and m.solution[-1] == (9, m.entry)
+        assert m.h_phys.sum() + m.v_phys.sum() > m.h_open.sum() + m.v_open.sum()
+        _, decoys = m.decoy_stats()
+        assert decoys > 0, f"{algo}: expected route decoy walls"
+    m_det_a = generate_coupled(8, 17, aperiodic_offsets(17, 2), "backtracker", seed=99)
+    m_det_b = generate_coupled(8, 17, aperiodic_offsets(17, 2), "backtracker", seed=99)
+    assert np.array_equal(m_det_a.h_phys, m_det_b.h_phys)
+    assert np.array_equal(m_det_a.v_phys, m_det_b.v_phys)
+    m_loop = generate_coupled(8, 16, aperiodic_offsets(16, 3), "kruskal", seed=5, loops=15.0, longest=False)
+    assert m_loop.solution[0] == (0, m_loop.home) and m_loop.solution[-1] == (7, m_loop.entry)
+    m_one = generate_coupled(1, 14, aperiodic_offsets(14, 2), "backtracker", seed=7)
+    assert m_one.rows == 1 and m_one.v_phys.shape == (0, 14) and m_one.solution[0] == (0, m_one.home)
+
+    # Full geometry + wall-blocking + fit verification across coupled configurations
+    variants = [
+        ("coupled default 3 nubs", dict(coupled_nubs=True)),
+        ("coupled 2 nubs", dict(coupled_nubs=True, nubs=2)),
+        ("coupled coke can 4 nubs", dict(coupled_nubs=True, content_diameter=66, content_length=115, nubs=4)),
+        ("coupled spiral vase", dict(coupled_nubs=True, vase_mode=True, path_width=4.8)),
+        ("coupled 3-piece wine", dict(coupled_nubs=True, content_diameter=77, content_length=300, printer_height=160)),
+        ("coupled click off", dict(coupled_nubs=True, detent_level=0)),
+        ("coupled firm click", dict(coupled_nubs=True, detent_level=3)),
+        ("coupled odd 17 cols", dict(coupled_nubs=True, auto_size=False, columns=17, nubs=2, rows=8)),
+    ]
+    designs = {}
+    for label, kw in variants:
+        d = check_design(TubeParams(**kw), label)
+        assert d.coupled and d.maze.is_coupled() and d.Ns == d.N
+        assert "Coupled decoys" in d.info() and "coupled" in d.info()["Maze grid"]
+        # Unique exit across all 360° columns
+        home_phi = -LOCK_TURN * d.lock_cols * d.P_th
+        z_exit = d.notch + (d.M - 1) * d.row_pitch + 0.5 * d.row_pitch
+        for c in range(d.N):
+            if c == d.maze.entry:
+                continue
+            phi = home_phi + (c - d.maze.home) * d.P_th
+            assert d.min_gap(phi, z_exit) < 0, f"{label}: false exit at col {c}"
+        # Unique home drop across all 360° columns
+        z_drop = d.notch - 0.5 * d.ww if d.lock_cols else 0.5 * d.notch
+        for c in range(d.N):
+            if c == d.maze.home:
+                continue
+            phi = home_phi + (c - d.maze.home) * d.P_th
+            assert d.min_gap(phi, z_drop) < 0, f"{label}: false home drop at col {c}"
+        designs[label] = d
+
+    # 1 nub silently falls back to standard non-coupled mode
+    d_one = TubeDesign(TubeParams(nubs=1, coupled_nubs=True))
+    assert not d_one.errors and not d_one.coupled and not d_one.maze.is_coupled()
+
+    # Too few columns gives a clear error
+    d_bad = TubeDesign(TubeParams(auto_size=False, columns=6, nubs=3, coupled_nubs=True))
+    assert d_bad.errors and "coupled nubs" in d_bad.errors[0], d_bad.errors
+
+    # Save/load persistence round trip reuses exact maze & produces bit-identical meshes
+    d0 = designs["coupled default 3 nubs"]
+    path = os.path.join(tempfile.mkdtemp(), "coupled.mazetube")
+    save_design(path, d0.p, d0.maze, d0.maze_key())
+    p2, m2, k2 = load_design(path)
+    assert p2 == d0.p and m2.is_coupled()
+    d2 = TubeDesign(p2, m2, k2)
+    assert d2.maze is m2, "stored coupled maze not reused"
+    assert np.array_equal(d0.body_mesh()[0], d2.body_mesh()[0])
+    assert np.array_equal(d0.cap_mesh()[0], d2.cap_mesh()[0])
+
+    # Coupled MazeMapWidget render (with live animation marker) and gift tag export
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QColor, QImage, QPainter
+    from PySide6.QtWidgets import QApplication
+    from mazetube.gifttag import save_gift_tag
+    from mazetube.mazeview import MazeMapWidget
+
+    app = QApplication.instance() or QApplication([])
+    w = MazeMapWidget()
+    w.dark = False
+    w.set_design(d0)
+    frames = d0.solution_keyframes(lift=0.0)
+    w.set_marker(frames[len(frames) // 2])
+    img = QImage(900, 420, QImage.Format_RGB32)
+    img.fill(QColor("white"))
+    painter = QPainter(img)
+    w.render_map(painter, QRectF(0, 0, 900, 420))
+    painter.end()
+    blue = sum(1 for x in range(0, 900, 3) for y in range(0, 420, 3)
+               if QColor(img.pixel(x, y)).blue() > 180 and QColor(img.pixel(x, y)).red() < 60)
+    assert blue > 120, "coupled solution line missing from map"
+
+    tmp = tempfile.mkdtemp()
+    for ext, magic in ((".pdf", b"%PDF"), (".png", b"\x89PNG")):
+        tp = os.path.join(tmp, "coupled_tag" + ext)
+        save_gift_tag(tp, d0, "coupled_test", "Unlock me!")
+        data = open(tp, "rb").read()
+        assert data[:4] == magic and len(data) > 15000
+    assert app is not None
+    print("coupled nubs: aperiodic offsets, all 4 algos, decoys, unique home/exit, persistence, map & tag  OK")
 
 
 def check_persistence():

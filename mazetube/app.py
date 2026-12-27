@@ -45,8 +45,8 @@ BASE_SPEED = 22.0   # mm/s along the maze path
 
 # Settings shown in Simple mode; everything else appears only in Detailed mode.
 SIMPLE_KEYS = {"content_diameter", "content_length", "printer_height", "bed_x", "bed_y",
-               "clearance", "vase_mode", "vase_wall", "nubs", "maze_length", "detent_level",
-               "cap_text", "base_text", "text_height", "text_style"}
+               "clearance", "vase_mode", "vase_wall", "nubs", "coupled_nubs", "maze_length",
+               "detent_level", "cap_text", "base_text", "text_height", "text_style"}
 
 # (key, label, kind, min, max, step, suffix/special, tooltip)
 SPEC = [
@@ -107,8 +107,14 @@ SPEC = [
     ]),
     ("Maze", [
         ("nubs", "Nubs", "int", 1, 6, 1, "",
-         "Number of nubs on the cap. The maze repeats once per nub so all nubs move together.\n"
+         "Number of nubs on the cap. Normally the maze repeats once per nub so all nubs\n"
+         "move together. Turn on Coupled nubs for one non-repeating full-360° maze.\n"
          "3 nubs keep the cap centred; fewer nubs give a bigger maze per nub."),
+        ("coupled_nubs", "Coupled nubs", "bool", None, None, None, "",
+         "Use one non-repeating maze covering the full 360° with unevenly spaced nubs.\n"
+         "A move only works when EVERY nub has an open passage at once, so the other\n"
+         "grooves act as visual decoys while keeping multi-nub stability and a single\n"
+         "unique exit (typically 1.5–2.8× longer solutions at the same tube size)."),
         ("maze_length", "Maze length", "float", 10.0, 1000.0, 5.0, " mm",
          "Longest maze section allowed (rows are fitted inside it). A longer maze is harder.\n"
          "It is shortened automatically when the parts would not fit the printer."),
@@ -117,7 +123,7 @@ SPEC = [
          "Auto = as many rows as fit in the maze length."),
         ("columns", "Columns", "int", 0, 240, 1, "Auto",
          "Total columns around the tube. Auto fits as many as path + wall width allow.\n"
-         "Always rounded to a multiple of the nub count."),
+         "Rounded to a multiple of the nub count unless Coupled nubs is on."),
         ("path_width", "Path width", "float", 1.5, 20.0, 0.1, " mm", "Width of the maze grooves."),
         ("wall_width", "Wall width", "float", 0.8, 10.0, 0.1, " mm", "Width of the ridges between grooves."),
         ("algorithm", "Algorithm", "combo", None, None, None, "",
@@ -196,7 +202,7 @@ SPEC = [
 # Rows of the dimensions panel shown in Simple mode
 SIMPLE_INFO = {"Contents", "Layout", "Tallest part", "Printer bed", "Outer diameter", "Home click",
                "Closed length", "Body length", "Extension length", "Cap length",
-               "Storage inside", "Text", "Solution", "PLA estimate"}
+               "Storage inside", "Text", "Solution", "Coupled decoys", "PLA estimate"}
 
 
 def write_part_stls(root: str, part, title: str) -> list:
@@ -639,6 +645,7 @@ class MainWindow(QMainWindow):
             "body_length": not p.auto_size,
             "cap_length": not p.auto_size,
             "fit_slack": p.auto_size,
+            "coupled_nubs": p.nubs > 1,
             "text_height": bool(p.cap_text.strip() or p.base_text.strip()),
             "text_depth": bool(p.cap_text.strip() or p.base_text.strip()),
             "text_style": bool(p.cap_text.strip() or p.base_text.strip()),

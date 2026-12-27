@@ -123,10 +123,13 @@ def render_gift_tag(painter: QPainter, page: QRectF, design, name: str = "",
           6.0, mm, RED, bold=True)
     maze_map.show_solution = True
     maze_map.render_map(painter, QRectF(r.left(), r.top() + 11 * mm, r.width(), r.height() - 27 * mm))
+    peg_note = ("All pegs move together through different parts of the maze — an open gap for one peg "
+                "may be blocked by another." if getattr(design, "coupled", False)
+                else "Every peg follows the same route.")
     _text(painter, QRectF(r.left(), r.bottom() - 14 * mm, r.width(), 14 * mm),
           "This is the maze unrolled, seen from the outside. With the cap fully on, the pegs sit at "
           "HOME. Follow the line to EXIT: sideways on the map means twist the cap, up means pull it. "
-          "Every peg follows the same route.", 3.3, mm, INK)
+          + peg_note, 3.3, mm, INK)
     painter.restore()
 
     # ------------------------------------------------------------- fold guides
